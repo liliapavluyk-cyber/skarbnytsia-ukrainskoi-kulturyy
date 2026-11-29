@@ -294,6 +294,7 @@ body.no-anim *,body.no-anim *::before,body.no-anim *::after{animation:none!impor
   <div class="sec-head" style="--c:#333">
     <h2 id="admin-h">🔐 Адмін-панель</h2>
     <p>Тексти розділів, загадки, ребуси та підпис. Після збереження зміни бачать усі відвідувачі.</p>
+    <div class="tools"><button class="btn ghost" id="sbLogout" type="button" style="background:#555;color:#fff">Вийти</button></div>
   </div>
   <div id="adBody">
     <div class="box"><h3>Розділи</h3><div id="adSections"></div></div>
@@ -357,6 +358,153 @@ body.no-anim *,body.no-anim *::before,body.no-anim *::after{animation:none!impor
 <div id="qrPrint"></div>
 <button id="toTop" aria-label="Нагору">↑</button>
 
+<script>
+/* ---- Supabase backend for GitHub Pages (replaces the Claude runtime) ---- */
+const SB_URL = 'https://qistmiwarifcawzruvuc.supabase.co';
+const SB_KEY = 'sb_publishable_4uP4-lKrduFW9X3bglygIw_EhrFt8Eq';
+const SB_SESSION = 'skarbnytsia_session';
+function sbSession(){ try { return JSON.parse(localStorage.getItem(SB_SESSION)); } catch(e){ return null; } }
+async function sbAuth(body, grant){
+  const r = await fetch(`${SB_URL}/auth/v1/token?grant_type=${grant}`, {method:'POST', headers:{apikey:SB_KEY,'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error_description || j.msg || 'помилка входу');
+  localStorage.setItem(SB_SESSION, JSON.stringify({access:j.access_token, refresh:j.refresh_token, exp:Date.now() + (j.expires_in||3600)*1000}));
+  return j;
+}
+async function sbToken(){
+  let s = sbSession(); if(!s) return null;
+  if(Date.now() > s.exp - 60000){
+    try { await sbAuth({refresh_token: s.refresh}, 'refresh_token'); s = sbSession(); }
+    catch(e){ localStorage.removeItem(SB_SESSION); return null; }
+  }
+  return s.access;
+}
+async function sbRest(method, path, body){
+  const tok = await sbToken();
+  const headers = {apikey:SB_KEY, 'Content-Type':'application/json', Authorization:'Bearer ' + (tok || SB_KEY)};
+  const r = await fetch(`${SB_URL}/rest/v1/${path}`, {method, headers, body: body ? JSON.stringify(body) : undefined});
+  if(!r.ok){ const e = new Error((await r.text()) || ('HTTP ' + r.status)); e.code = (r.status===401 || r.status===403) ? 'revoked' : 'unavailable'; throw e; }
+  return r.status === 204 ? null : r.json();
+}
+async function sbLoad(){
+  const rows = await sbRest('GET', 'site_content?id=eq.main&select=content');
+  return rows && rows[0] ? rows[0].content : null;
+}
+function sbMerge(a, b){
+  const out = {...a};
+  for(const k of Object.keys(b||{})){
+    const v = b[k];
+    out[k] = (v && typeof v === 'object' && !Array.isArray(v) && a && a[k] && typeof a[k] === 'object' && !Array.isArray(a[k])) ? sbMerge(a[k], v) : v;
+  }
+  return out;
+}
+const sbDB = {
+  doc(){ return {
+    id:'main',
+    async get(){ const c = await sbLoad(); return {exists: c !== null, data: () => c}; },
+    async set(data){ if(!sbSession()) throw {code:'revoked', message:'Увійдіть у систему'}; await sbRest('PATCH', 'site_content?id=eq.main', {content:data}); },
+    async update(data){ if(!sbSession()) throw {code:'revoked', message:'Увійдіть у систему'}; const cur = (await sbLoad()) || {}; await sbRest('PATCH', 'site_content?id=eq.main', {content: sbMerge(cur, data)}); },
+    async delete(){},
+    onSnapshot(next, err){ sbLoad().then(c => next({exists: c !== null, data: () => c, metadata:{}})).catch(e => err && err({code:'unavailable', message:e.message})); return () => {}; },
+    collection(){ return null; }
+  }; }
+};
+const sbUser = {
+  async isOwner(){ return !!sbSession(); },
+  async canEdit(){ return !!sbSession(); },
+  async id(){ return null; },
+  async can(){ return null; }
+};
+window.claude = { use: async (name) => name === 'db' ? sbDB : name === 'user' ? sbUser : null };
+
+function sbRenderLogin(){
+  document.getElementById('adBody').innerHTML = `<div class="box"><h3>Вхід для редагування</h3>
+    <label class="adm-l">Пошта<input id="sbEmail" type="email" autocomplete="username"></label>
+    <label class="adm-l">Пароль<input id="sbPass" type="password" autocomplete="current-password"></label>
+    <button class="btn" type="button" id="sbLoginBtn" style="background:var(--blue);color:#fff">Увійти</button>
+    <p class="score" id="sbLoginMsg"></p>
+    <p style="font-size:.85rem">Перегляд сайту доступний усім. Редагувати може лише власниця.</p></div>`;
+  document.getElementById('sbLoginBtn').onclick = sbLogin;
+}
+async function sbLogin(){
+  const msg = document.getElementById('sbLoginMsg'); msg.textContent = 'Входжу…';
+  try { await sbAuth({email: document.getElementById('sbEmail').value.trim(), password: document.getElementById('sbPass').value}, 'password'); location.reload(); }
+  catch(e){ msg.textContent = 'Не вдалося увійти: ' + e.message; }
+}
+document.addEventListener('click', e => {
+  if(e.target.id === 'sbLogout'){ localStorage.removeItem(SB_SESSION); location.reload(); }
+  if(e.target.id === 'sbEdit') sbStartEdit();
+  if(e.target.id === 'sbGo') sbLoginAndEdit();
+  if(e.target.id === 'sbClose') sbResetBar();
+  if(e.target.id === 'sbCancel') location.reload();
+  if(e.target.id === 'sbSave') sbSaveInline();
+});
+const SB_EDIT_SEL = 'section.view:not(#home):not(#admin):not(#games) .sec-head h2, section.view:not(#home):not(#admin):not(#games) .sec-head p, section.view:not(#home):not(#admin):not(#games) .box > ul > li, .hero-sign h1, .hero-info p';
+function sbResetBar(){
+  document.getElementById('sbBar').innerHTML = '<button class="btn" id="sbEdit" type="button">✏️ Редагувати</button>';
+}
+function sbStartEdit(){
+  if(sbSession()) sbToggleEdit(true);
+  else {
+    document.getElementById('sbBar').innerHTML = `<input id="sbEmail" type="email" placeholder="Пошта" autocomplete="username" style="width:150px;padding:6px 8px;border:2px solid #0057B7;border-radius:10px">
+      <input id="sbPass" type="password" placeholder="Пароль" autocomplete="current-password" style="width:120px;padding:6px 8px;border:2px solid #0057B7;border-radius:10px">
+      <button class="btn" id="sbGo" type="button" style="background:var(--blue);color:#fff">Увійти</button>
+      <button class="btn" id="sbClose" type="button" style="background:#eee;color:#222">✕</button>
+      <span id="sbMsg" class="score" style="font-size:.8rem"></span>`;
+  }
+}
+async function sbLoginAndEdit(){
+  const msg = document.getElementById('sbMsg'); msg.textContent = 'Входжу…';
+  try{
+    await sbAuth({email: document.getElementById('sbEmail').value.trim(), password: document.getElementById('sbPass').value}, 'password');
+    sessionStorage.setItem('sbEditNext', '1');
+    location.reload();
+  }catch(e){ msg.textContent = 'Не вдалося увійти: ' + e.message; }
+}
+function sbEnableEdit(){
+  const bar = document.createElement('div');
+  bar.id = 'sbBar';
+  bar.innerHTML = '<button class="btn" id="sbEdit" type="button">✏️ Редагувати</button>';
+  document.body.appendChild(bar);
+  if(sessionStorage.getItem('sbEditNext') && sbSession()){ sessionStorage.removeItem('sbEditNext'); sbToggleEdit(true); }
+  const st = document.createElement('style');
+  st.textContent = '#sbBar{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:80;display:flex;gap:8px;align-items:center;background:#fff;padding:8px 12px;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.2)}#sbBar .btn{padding:8px 14px}[data-editing]{outline:2px dashed #0057B7;outline-offset:3px;border-radius:6px;background:rgba(255,215,0,.08);cursor:text}';
+  document.head.appendChild(st);
+}
+function sbToggleEdit(on){
+  document.querySelectorAll(SB_EDIT_SEL).forEach(el => { el.contentEditable = on ? 'true' : 'false'; el.toggleAttribute('data-editing', on); });
+  const bar = document.getElementById('sbBar');
+  bar.innerHTML = on
+    ? '<button class="btn" id="sbSave" type="button" style="background:var(--blue);color:#fff">💾 Зберегти</button><button class="btn ghost" id="sbCancel" type="button" style="background:#eee;color:#222">Скасувати</button><span id="sbMsg" class="score"></span>'
+    : '<button class="btn" id="sbEdit" type="button">✏️ Редагувати на сторінці</button>';
+}
+async function sbSaveInline(){
+  const msg = document.getElementById('sbMsg'); msg.textContent = 'Зберігаю…';
+  try{
+    const sections = {};
+    SECTIONS.forEach(s => {
+      const el = document.getElementById(s.id); if(!el) return;
+      const h2 = el.querySelector('.sec-head h2').textContent.trim();
+      const title = h2.startsWith(s.em) ? h2.slice(s.em.length).trim() : h2;
+      const intro = el.querySelector('.sec-head p').textContent.trim();
+      const points = [...el.querySelectorAll('.box > ul > li')].map(li => li.textContent.trim()).filter(Boolean);
+      sections[s.id] = {title, intro, points};
+    });
+    const h1 = document.querySelector('.hero-sign h1');
+    const hero = {a: h1.firstChild.textContent.trim(), b: h1.querySelector('span').textContent.trim(), p: document.querySelector('.hero-info p').textContent.trim()};
+    await sbDB.doc().update({sections, hero});
+    msg.textContent = 'Збережено ✓';
+    setTimeout(() => location.reload(), 600);
+  }catch(e){ msg.textContent = 'Не вдалося зберегти: ' + (e.message || e.code); }
+}
+/* ---- your voice: put mp3 files in the audio/ folder of the repository ---- */
+const VOICE_FILES = {
+  history:'audio/history.mp3', symbols:'audio/symbols.mp3', holidays:'audio/holidays.mp3',
+  crafts:'audio/crafts.mp3', cuisine:'audio/cuisine.mp3', customs:'audio/customs.mp3'
+};
+function sbSpeakTTS(txt){ speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(txt); u.lang = 'uk-UA'; u.rate = .95; speechSynthesis.speak(u); }
+/* ---- end backend ---- */
+</script>
 <script>
 const SECTIONS = [
  {id:'history',title:'Історія і походження',em:'📜',c:'#0057B7',short:'Від трипільців до сучасної держави.',
@@ -451,6 +599,14 @@ document.addEventListener('click', e=>{
   if(sp){
     const s = SECTIONS.find(x=>x.id===sp.dataset.speak);
     const txt = [s.title, s.intro, ...s.points].join('. ');
+    if(VOICE_FILES[s.id]){
+      if(window._sbAudio) window._sbAudio.pause();
+      speechSynthesis.cancel();
+      window._sbAudio = new Audio(VOICE_FILES[s.id]);
+      window._sbAudio.onerror = () => sbSpeakTTS(txt);
+      window._sbAudio.play().catch(() => sbSpeakTTS(txt));
+      return;
+    }
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(txt); u.lang='uk-UA'; u.rate=.95;
     speechSynthesis.speak(u);
@@ -874,6 +1030,7 @@ async function initCloud(){
   DB = db;
   const owner = user ? await user.isOwner() : false;
   IS_OWNER = owner;
+  if(window.sbEnableEdit) sbEnableEdit();
   ACCESS = `база: ${!!db}, акаунт: ${!!user}, власник: ${owner}`;
   document.getElementById('adminLi').hidden = !!user && !owner;
   if(db) db.doc(DB_DOC).onSnapshot(snap => { if(snap.exists) applyContent(snap.data()); }, () => {});
@@ -970,7 +1127,7 @@ function collectPlay(){
 function addRebus(){ document.getElementById('adRebus').insertAdjacentHTML('beforeend', rebusRow({p:'',a:'',h:''})); }
 
 function renderAdmin(){
-  if(!IS_OWNER){ document.getElementById('adBody').innerHTML = '<div class="box"><p><b>Редагування недоступне.</b></p><p>Щоб редагувати сайт, відкрийте його у своєму акаунті Claude (увійдіть, якщо потрібно). Редагувати сайт може лише власниця.</p><p style="font-size:.9rem">Якщо пункт «Адмін» не з’являється після входу, напишіть про це.</p><p style="font-size:.8rem;opacity:.7">Технічні дані: ' + esc(ACCESS) + '</p></div>'; return; }
+  if(!IS_OWNER){ sbRenderLogin(); return; }
   document.getElementById('adSections').innerHTML = SECTIONS.map(s => `<fieldset>
     <legend>${esc(s.em)} ${esc(s.title)}</legend>
     <div class="adm-img" data-img="${s.id}">
